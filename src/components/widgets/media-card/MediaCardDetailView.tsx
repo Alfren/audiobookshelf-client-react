@@ -12,6 +12,8 @@ interface MediaCardDetailViewProps {
   displayTitle: string
   displaySubtitle: string
   displayLineTwo: string
+  /** Optional narrator annotation shown under the author line (e.g. "Nigel Planer +2") */
+  displayNarrators?: string
   isExplicit: boolean
   showSubtitles: boolean
   orderBy?: string
@@ -29,6 +31,7 @@ export default function MediaCardDetailView({
   displayTitle,
   displaySubtitle,
   displayLineTwo,
+  displayNarrators,
   isExplicit,
   showSubtitles,
   orderBy,
@@ -82,6 +85,11 @@ export default function MediaCardDetailView({
           {displayLineTwo || '\u00A0'}
         </p>
       )}
+      {displayNarrators ? (
+        <p cy-id="narratorsLine" className="text-foreground-muted truncate" style={{ fontSize: `${0.8}em` }}>
+          {displayNarrators}
+        </p>
+      ) : null}
       {orderBy &&
         (() => {
           const sortLine = formatSortLine(orderBy, {

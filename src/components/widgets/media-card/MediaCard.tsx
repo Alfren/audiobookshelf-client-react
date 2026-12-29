@@ -18,6 +18,7 @@ import MediaCardDetailView from '@/components/widgets/media-card/MediaCardDetail
 import MediaCardFrame from '@/components/widgets/media-card/MediaCardFrame'
 import MediaCardOverlay from '@/components/widgets/media-card/MediaCardOverlay'
 import type { SortableBookshelfCardOptions } from '@/components/widgets/media-card/SortableBookshelfCard'
+import { formatNarratorSummary } from '@/components/widgets/media-card/formatNarratorSummary'
 import { useBookshelfSelectionOptional } from '@/contexts/BookshelfSelectionContext'
 import { useCardSize } from '@/contexts/CardSizeContext'
 import { useBookCoverAspectRatio, useLibrary } from '@/contexts/LibraryContext'
@@ -276,7 +277,10 @@ function MediaCard(props: MediaCardProps) {
         titleIgnorePrefix: originalMetadata.titleIgnorePrefix,
         subtitle: originalMetadata.subtitle,
         seriesName: originalMetadata.seriesName,
-        publishedYear: originalMetadata.publishedYear
+        publishedYear: originalMetadata.publishedYear,
+        // Expanded items send the `narrators` array; minified bookshelf rows only send `narratorName`
+        narrators: originalMetadata.narrators,
+        narratorName: originalMetadata.narratorName
       }
     }
     // Podcast metadata
@@ -286,7 +290,9 @@ function MediaCard(props: MediaCardProps) {
       titleIgnorePrefix: null,
       subtitle: null,
       seriesName: null,
-      publishedYear: null
+      publishedYear: null,
+      narrators: null,
+      narratorName: null
     }
   }, [originalMetadata])
 
@@ -353,6 +359,9 @@ function MediaCard(props: MediaCardProps) {
     }
     return author || ''
   })()
+
+  // Narrator annotation under the author line (e.g. "Nigel Planer +2"); books only
+  const displayNarrators = isPodcast ? '' : formatNarratorSummary(metadata.narrators, metadata.narratorName)
 
   const showError = !isPodcast && (isMissing || isInvalid)
   const errorText = isMissing
@@ -579,6 +588,7 @@ function MediaCard(props: MediaCardProps) {
               displayTitle={displayTitle}
               displaySubtitle={displaySubtitle}
               displayLineTwo={displayLineTwo}
+              displayNarrators={displayNarrators}
               isExplicit={isExplicit}
               showSubtitles={showSubtitles}
               orderBy={orderBy}

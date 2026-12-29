@@ -481,6 +481,8 @@ export interface BookMetadata {
   // Server-computed properties for display/sorting
   authorName?: string
   authorNameLF?: string
+  /** Comma-joined narrator names; present on minified rows that omit the `narrators` array */
+  narratorName?: string
   titleIgnorePrefix?: string
   seriesName?: string
   author?: string
