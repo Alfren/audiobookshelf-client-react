@@ -1007,6 +1007,19 @@ export async function updateMediaFinished(libraryItemId: string, payload: { isFi
 }
 
 /**
+ * Update the finished date of a library item's media progress (issue #2630).
+ * Sends finishedAt only: the server leaves isFinished untouched when only finishedAt is
+ * provided, so this is meant for progress that is already finished. startedAt is intentionally
+ * not editable (server derives it from createdAt).
+ */
+export async function updateMediaProgressFinishedAt(libraryItemId: string, finishedAt: string): Promise<void> {
+  return apiRequest<void>(apiPath`/api/me/progress/${libraryItemId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ finishedAt })
+  })
+}
+
+/**
  * Toggle primary/supplementary status for an ebook file
  */
 export async function updateEbookFileStatus(libraryItemId: string, fileIno: string): Promise<void> {

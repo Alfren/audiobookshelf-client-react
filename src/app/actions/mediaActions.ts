@@ -21,6 +21,11 @@ export async function toggleFinishedAction(libraryItemId: string, params: { isFi
   return api.updateMediaFinished(libraryItemId, params)
 }
 
+/** Update the finished date of an already-finished item's progress (issue #2630); the server emits user_updated so the UI refreshes. */
+export async function updateMediaFinishedDateAction(libraryItemId: string, finishedAt: string) {
+  return api.updateMediaProgressFinishedAt(libraryItemId, finishedAt)
+}
+
 export async function deleteMediaProgressAction(progressId: string) {
   return api.deleteMediaProgress(progressId)
 }
