@@ -15,6 +15,14 @@ export interface PlayerSettings {
   volume: number
 }
 
+/**
+ * Player settings that follow the library of the loaded item. Mirrors the per-library
+ * browse settings of LibraryContext: the global blob holds the default values, while
+ * `absPlayerSettings_${libraryId}` holds each library's overrides. Everything else
+ * (volume, jump amounts, rate increment size) stays global.
+ */
+export type PerLibraryPlayerSettings = Pick<PlayerSettings, 'playbackRate' | 'useChapterTrack'>
+
 export interface UsePlayerSettingsReturn {
   settings: PlayerSettings
   setUseChapterTrack: (value: boolean) => void
@@ -40,6 +48,13 @@ export interface UsePlayerSettingsReturn {
 
 const STORAGE_KEY = 'absPlayerSettings'
 
+/**
+ * Keys stored per library in `absPlayerSettings_${libraryId}`, like LibraryContext's
+ * PER_LIBRARY_KEYS. Changing them while a library is loaded writes only to that library's
+ * override; the global blob stays the default for libraries and contexts without one.
+ */
+const PER_LIBRARY_KEYS = new Set<string>(['playbackRate', 'useChapterTrack'])
+
 const DEFAULT_SETTINGS: PlayerSettings = {
   useChapterTrack: false,
   jumpForwardAmount: 10,
@@ -56,6 +71,20 @@ const MAX_PLAYBACK_RATE = 10.0
 // ============================================================================
 // Helper Functions
 // ============================================================================
+
+/**
+ * Clamp playback rate to valid bounds and round to avoid floating point issues
+ */
+function clampPlaybackRate(rate: number): number {
+  const clamped = Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate))
+  // Round to 2 decimal places to avoid floating point issues
+  return Math.round(clamped * 100) / 100
+}
+
+/** Per-library overrides live next to the global blob, keyed by library id (see LibraryContext) */
+function getLibraryStorageKey(libraryId: string): string {
+  return `${STORAGE_KEY}_${libraryId}`
+}
 
 function loadSettingsFromStorage(): PlayerSettings {
   if (typeof window === 'undefined') {
@@ -86,25 +115,83 @@ function loadSettingsFromStorage(): PlayerSettings {
   }
 }
 
-function saveSettingsToStorage(settings: PlayerSettings): void {
+function loadLibraryOverridesFromStorage(libraryId: string | null | undefined): Partial<PerLibraryPlayerSettings> {
+  if (!libraryId || typeof window === 'undefined') {
+    return {}
+  }
+
+  try {
+    const stored = localStorage.getItem(getLibraryStorageKey(libraryId))
+    if (!stored) {
+      return {}
+    }
+
+    const parsed = JSON.parse(stored) as Partial<PerLibraryPlayerSettings>
+
+    // Only trust the per-library keys, and keep playbackRate within bounds
+    const overrides: Partial<PerLibraryPlayerSettings> = {}
+    if (typeof parsed.playbackRate === 'number' && Number.isFinite(parsed.playbackRate)) {
+      overrides.playbackRate = clampPlaybackRate(parsed.playbackRate)
+    }
+    if (typeof parsed.useChapterTrack === 'boolean') {
+      overrides.useChapterTrack = parsed.useChapterTrack
+    }
+    return overrides
+  } catch (error) {
+    console.error(`[usePlayerSettings] Failed to load settings for library ${libraryId}:`, error)
+    return {}
+  }
+}
+
+/**
+ * Effective settings: library overrides on top of the global blob.
+ * Resolution priority is item → library → global; item-level overrides do not exist yet
+ * (they are the server-side slice of #1173), so this resolves library → global for now.
+ */
+function resolveSettings(libraryId: string | null | undefined): PlayerSettings {
+  return {
+    ...loadSettingsFromStorage(),
+    ...loadLibraryOverridesFromStorage(libraryId)
+  }
+}
+
+/**
+ * Persists a settings update. PER_LIBRARY_KEYS go to the current library's override when a
+ * library is loaded; every other key goes to the global blob. Like LibraryContext's
+ * updateSetting, the writes merge into the stored JSON instead of replacing it.
+ */
+function persistSettingsUpdate(updates: Partial<PlayerSettings>, libraryId: string | null | undefined): void {
   if (typeof window === 'undefined') {
     return
   }
 
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
+    const globalUpdates: Record<string, unknown> = {}
+    const libraryUpdates: Record<string, unknown> = {}
+
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === undefined) continue
+      if (libraryId && PER_LIBRARY_KEYS.has(key)) {
+        libraryUpdates[key] = value
+      } else {
+        globalUpdates[key] = value
+      }
+    }
+
+    if (Object.keys(globalUpdates).length > 0) {
+      const stored = localStorage.getItem(STORAGE_KEY)
+      const parsed = stored ? JSON.parse(stored) : {}
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...parsed, ...globalUpdates }))
+    }
+
+    if (libraryId && Object.keys(libraryUpdates).length > 0) {
+      const stored = localStorage.getItem(getLibraryStorageKey(libraryId))
+      const parsed = stored ? JSON.parse(stored) : {}
+      localStorage.setItem(getLibraryStorageKey(libraryId), JSON.stringify({ ...parsed, ...libraryUpdates }))
+    }
   } catch (error) {
     console.error('[usePlayerSettings] Failed to save settings to localStorage:', error)
   }
-}
-
-/**
- * Clamp playback rate to valid bounds and round to avoid floating point issues
- */
-function clampPlaybackRate(rate: number): number {
-  const clamped = Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate))
-  // Round to 2 decimal places to avoid floating point issues
-  return Math.round(clamped * 100) / 100
 }
 
 // ============================================================================
@@ -114,59 +201,76 @@ function clampPlaybackRate(rate: number): number {
 /**
  * Hook that manages player settings persisted in local storage.
  * Settings include playback rate, jump amounts, chapter track mode, etc.
+ *
+ * When a `libraryId` is given, `playbackRate` and `useChapterTrack` are scoped to that
+ * library: they resolve from its `absPlayerSettings_${libraryId}` override over the global
+ * blob, and writes to them stay in that override (the global blob remains the default for
+ * new libraries and non-library contexts like SharePlayer).
  */
-export function usePlayerSettings(): UsePlayerSettingsReturn {
+export function usePlayerSettings(libraryId?: string | null): UsePlayerSettingsReturn {
   const [settings, setSettings] = useState<PlayerSettings>(DEFAULT_SETTINGS)
-  const [isInitialized, setIsInitialized] = useState(false)
 
   // Track volume before mute (for toggling mute to keep the same volume)
   const lastVolumeBeforeMuteRef = useRef<number | null>(null)
 
-  // Load settings from localStorage on mount (client-side only)
-  useEffect(() => {
-    const loaded = loadSettingsFromStorage()
-    setSettings(loaded)
-    setIsInitialized(true)
-  }, [])
+  // The currently loaded library, kept in a ref so persistence callbacks read the latest scope
+  const libraryIdRef = useRef(libraryId)
+  libraryIdRef.current = libraryId
 
-  // Save settings to localStorage whenever they change (after initial load)
+  // Load settings from localStorage on mount and whenever the library scope changes (client-side only).
+  // Without a scope (SharePlayer, before the first item loads) the global blob is used as-is.
   useEffect(() => {
-    if (isInitialized) {
-      saveSettingsToStorage(settings)
-    }
-  }, [settings, isInitialized])
+    setSettings(resolveSettings(libraryId))
+  }, [libraryId])
 
   const updateSettings = useCallback((updates: Partial<PlayerSettings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      ...updates
-    }))
+    setSettings((prev) => {
+      persistSettingsUpdate(updates, libraryIdRef.current)
+      return { ...prev, ...updates }
+    })
   }, [])
 
   const setUseChapterTrack = useCallback((value: boolean) => {
-    setSettings((prev) => ({ ...prev, useChapterTrack: value }))
+    setSettings((prev) => {
+      persistSettingsUpdate({ useChapterTrack: value }, libraryIdRef.current)
+      return { ...prev, useChapterTrack: value }
+    })
   }, [])
 
   const setJumpForwardAmount = useCallback((value: number) => {
-    setSettings((prev) => ({ ...prev, jumpForwardAmount: value }))
+    setSettings((prev) => {
+      persistSettingsUpdate({ jumpForwardAmount: value }, libraryIdRef.current)
+      return { ...prev, jumpForwardAmount: value }
+    })
   }, [])
 
   const setJumpBackwardAmount = useCallback((value: number) => {
-    setSettings((prev) => ({ ...prev, jumpBackwardAmount: value }))
+    setSettings((prev) => {
+      persistSettingsUpdate({ jumpBackwardAmount: value }, libraryIdRef.current)
+      return { ...prev, jumpBackwardAmount: value }
+    })
   }, [])
 
   const setPlaybackRate = useCallback((value: number) => {
-    setSettings((prev) => ({ ...prev, playbackRate: clampPlaybackRate(value) }))
+    const rate = clampPlaybackRate(value)
+    setSettings((prev) => {
+      persistSettingsUpdate({ playbackRate: rate }, libraryIdRef.current)
+      return { ...prev, playbackRate: rate }
+    })
   }, [])
 
   const setPlaybackRateIncrementDecrement = useCallback((value: 0.1 | 0.05) => {
-    setSettings((prev) => ({ ...prev, playbackRateIncrementDecrement: value }))
+    setSettings((prev) => {
+      persistSettingsUpdate({ playbackRateIncrementDecrement: value }, libraryIdRef.current)
+      return { ...prev, playbackRateIncrementDecrement: value }
+    })
   }, [])
 
   const incrementPlaybackRate = useCallback((): number => {
     let newRate: number = settings.playbackRate
     setSettings((prev) => {
       newRate = clampPlaybackRate(prev.playbackRate + prev.playbackRateIncrementDecrement)
+      persistSettingsUpdate({ playbackRate: newRate }, libraryIdRef.current)
       return { ...prev, playbackRate: newRate }
     })
     return newRate
@@ -176,6 +280,7 @@ export function usePlayerSettings(): UsePlayerSettingsReturn {
     let newRate: number = settings.playbackRate
     setSettings((prev) => {
       newRate = clampPlaybackRate(prev.playbackRate - prev.playbackRateIncrementDecrement)
+      persistSettingsUpdate({ playbackRate: newRate }, libraryIdRef.current)
       return { ...prev, playbackRate: newRate }
     })
     return newRate
@@ -183,7 +288,10 @@ export function usePlayerSettings(): UsePlayerSettingsReturn {
 
   const setVolume = useCallback((value: number) => {
     const clampedVolume = Math.max(0, Math.min(1, value))
-    setSettings((prev) => ({ ...prev, volume: clampedVolume }))
+    setSettings((prev) => {
+      persistSettingsUpdate({ volume: clampedVolume }, libraryIdRef.current)
+      return { ...prev, volume: clampedVolume }
+    })
   }, [])
 
   const toggleMute = useCallback((): number => {
@@ -191,12 +299,14 @@ export function usePlayerSettings(): UsePlayerSettingsReturn {
     if (currentVolume > 0) {
       // Muting: set to 0
       lastVolumeBeforeMuteRef.current = currentVolume
+      persistSettingsUpdate({ volume: 0 }, libraryIdRef.current)
       setSettings((prev) => ({ ...prev, volume: 0 }))
       return 0
     } else {
       // Unmuting: restore previous volume or default to 0.5
       const restoredVolume = lastVolumeBeforeMuteRef.current ?? 0.5
       lastVolumeBeforeMuteRef.current = null
+      persistSettingsUpdate({ volume: restoredVolume }, libraryIdRef.current)
       setSettings((prev) => ({ ...prev, volume: restoredVolume }))
       return restoredVolume
     }

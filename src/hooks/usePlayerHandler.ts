@@ -97,7 +97,7 @@ export interface PlayerHandlerState {
   nextChapter: Chapter | null
   /** Previous chapter */
   previousChapter: Chapter | null
-  /** Player settings (persisted in local storage). useChapterTrack is forced off when the current item has no chapters. */
+  /** Player settings (persisted in local storage). playbackRate and useChapterTrack follow the library of the loaded item. useChapterTrack is forced off when the current item has no chapters. */
   settings: PlayerSettings
 }
 
@@ -166,7 +166,9 @@ export function usePlayerHandler(options: UsePlayerHandlerOptions = {}): UsePlay
   const setOnPlaybackFinished = useCallback((handler: (() => void) | undefined) => {
     onPlaybackFinishedRef.current = handler
   }, [])
-  // Player settings (persisted in local storage)
+  // Library of the loaded item, the scope for per-library player settings (playbackRate, useChapterTrack)
+  const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null)
+  // Player settings (persisted in local storage; playbackRate and useChapterTrack are scoped per library)
   const {
     settings,
     setVolume: setPersistedVolume,
@@ -175,7 +177,7 @@ export function usePlayerHandler(options: UsePlayerHandlerOptions = {}): UsePlay
     incrementPlaybackRate: incrementPersistedPlaybackRate,
     decrementPlaybackRate: decrementPersistedPlaybackRate,
     updateSettings
-  } = usePlayerSettings()
+  } = usePlayerSettings(activeLibraryId)
 
   // Player state
   const [playerState, setPlayerState] = useState<PlayerState>(PlayerState.IDLE)
@@ -574,6 +576,11 @@ export function usePlayerHandler(options: UsePlayerHandlerOptions = {}): UsePlay
       seekDuringRetryRef.current = null
       rebuiltAfterRef.current = null
       isPreviousItemAudioRef.current = true
+
+      // Scope playbackRate/useChapterTrack to this item's library: the settings re-resolve
+      // (library override over global), and playback applies the new rate when it starts.
+      const nextLibraryId = libraryItem.libraryId ?? null
+      setActiveLibraryId((prev) => (prev === nextLibraryId ? prev : nextLibraryId))
 
       // Enter LOADING before closing the previous session so UI does not keep
       // showing PLAYING for the newly selected item while closeSession awaits.
