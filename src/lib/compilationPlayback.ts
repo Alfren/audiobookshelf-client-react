@@ -1,10 +1,10 @@
 import type { PlayerQueueItem } from '@/contexts/MediaContext'
 import { isPlayableBook } from '@/lib/book'
 import { isPlayableEpisode } from '@/lib/episode'
-import { buildBookQueueItem, buildEpisodeQueueItem } from '@/lib/playerQueue'
+import { MAX_PLAYER_QUEUE_ITEMS, buildBookQueueItem, buildEpisodeQueueItem } from '@/lib/playerQueue'
 import type { UserMediaProgress } from '@/lib/mediaProgress'
 import type { LibraryItem, PlaylistItem, PodcastEpisode } from '@/types/api'
-import { isPodcastMedia } from '@/types/api'
+import { isBookMedia, isBookMetadata, isPodcastMedia, isPersonalizedSeriesRef } from '@/types/api'
 
 type CompilationPlaybackEntry = {
   libraryItemId: string
@@ -93,4 +93,70 @@ export function buildPlaylistQueueItems(items: PlaylistItem[], userMediaProgress
 
 export function buildCollectionQueueItems(books: LibraryItem[], userMediaProgress: UserMediaProgress): PlayerQueueItem[] {
   return buildCompilationQueueItems(books.map(toCollectionEntry), userMediaProgress)
+}
+
+/** Parse a series sequence value such as "1.5" or "2a" into a comparable number; null when missing or unparseable. */
+function parseSeriesSequence(sequence?: string | null): number | null {
+  if (sequence == null) return null
+  const value = Number.parseFloat(sequence.trim())
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * The sequence a book holds for the given series, handling both `media.metadata.series` shapes:
+ * a single PersonalizedSeriesRef (series-filtered list rows) or an expanded Series array.
+ */
+function getBookSeriesSequenceValue(libraryItem: LibraryItem, seriesId: string): number | null {
+  const media = libraryItem.media
+  if (!isBookMedia(media) || !isBookMetadata(media.metadata)) return null
+
+  const series = media.metadata.series
+  if (isPersonalizedSeriesRef(series)) {
+    if (series.id !== seriesId) return null
+    return parseSeriesSequence(series.sequence)
+  }
+
+  const entry = series.find((bookSeries) => bookSeries.id === seriesId)
+  if (!entry) return null
+  return parseSeriesSequence(entry.bookSeries?.sequence ?? entry.sequence)
+}
+
+/**
+ * Order a series' books by numeric sequence ("1.5" sorts between "1" and "2"; "2a" counts as 2
+ * and ties break on title). Books without a usable sequence fall back to title, then date added.
+ */
+function orderBooksBySeriesSequence(books: LibraryItem[], seriesId: string): LibraryItem[] {
+  const entries = books.map((book) => {
+    const media = book.media
+    const metadata = isBookMedia(media) && isBookMetadata(media.metadata) ? media.metadata : null
+    return {
+      book,
+      sequence: getBookSeriesSequenceValue(book, seriesId),
+      title: metadata?.titleIgnorePrefix ?? metadata?.title ?? '',
+      addedAt: book.addedAt
+    }
+  })
+
+  entries.sort((a, b) => {
+    if (a.sequence != null && b.sequence != null && a.sequence !== b.sequence) return a.sequence - b.sequence
+    if (a.sequence != null && b.sequence == null) return -1
+    if (a.sequence == null && b.sequence != null) return 1
+
+    const titleCompare = a.title.localeCompare(b.title)
+    if (titleCompare !== 0) return titleCompare
+    return a.addedAt - b.addedAt
+  })
+
+  return entries.map((entry) => entry.book)
+}
+
+/**
+ * Queue a series' books in sequence order. Mirrors collection/playlist playback: finished books
+ * are skipped while any book is unfinished, and when every book is finished the full list is
+ * queued for replay. The queue never exceeds MAX_PLAYER_QUEUE_ITEMS.
+ */
+export function buildSeriesQueueItems(books: LibraryItem[], userMediaProgress: UserMediaProgress, seriesId: string): PlayerQueueItem[] {
+  const orderedBooks = orderBooksBySeriesSequence(books, seriesId)
+  const queueItems = buildCompilationQueueItems(orderedBooks.map(toCollectionEntry), userMediaProgress)
+  return queueItems.slice(0, MAX_PLAYER_QUEUE_ITEMS)
 }

@@ -1,15 +1,19 @@
 'use client'
 
 import BookshelfClient from '@/app/(main)/library/[library]/[entityType]/BookshelfClient'
-import { markSeriesFinishedAction, readdSeriesToContinueListeningAction } from '@/app/actions/mediaActions'
+import { fetchLibraryItemsAction } from '@/app/actions/libraryActions'
+import { getPlayableLibraryItemAction, markSeriesFinishedAction, readdSeriesToContinueListeningAction } from '@/app/actions/mediaActions'
 import RssFeedOpenCloseModal from '@/components/modals/RssFeedOpenCloseModal'
 import ConfirmDialog from '@/components/widgets/ConfirmDialog'
 import { useLibrary } from '@/contexts/LibraryContext'
+import { useMediaContext } from '@/contexts/MediaContext'
 import { useSocketEvent } from '@/contexts/SocketContext'
 import { useGlobalToast } from '@/contexts/ToastContext'
 import { useUser } from '@/contexts/UserContext'
 import { useTypeSafeTranslations } from '@/hooks/useTypeSafeTranslations'
+import { buildSeriesQueueItems } from '@/lib/compilationPlayback'
 import { filterEncode } from '@/lib/filterUtils'
+import { getQueueItemPlaybackStartTime } from '@/lib/playerQueue'
 import { RssFeed, Series } from '@/types/api'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useTransition } from 'react'
@@ -24,6 +28,7 @@ export default function SeriesClient({ series: seriesProp }: SeriesClientProps) 
   const { showToast } = useGlobalToast()
   const { library, collapseBookSeries, showSubtitles, updateSetting, setDetailToolbarTitle, setContextMenuItems, setContextMenuActionHandler } = useLibrary()
   const { user, userMediaProgress, userIsAdminOrUp } = useUser()
+  const { playItem } = useMediaContext()
 
   const seriesBooksQuery = useMemo(() => {
     const params = new URLSearchParams()
@@ -44,6 +49,7 @@ export default function SeriesClient({ series: seriesProp }: SeriesClientProps) 
 
   const [isReaddingSeries, startReaddSeriesTransition] = useTransition()
   const [isMarkingSeriesFinished, startMarkSeriesFinishedTransition] = useTransition()
+  const [isPlayingSeries, startPlaySeriesTransition] = useTransition()
   const isSeriesRemovedFromContinueListening = user.seriesHideFromContinueListening.includes(series.id)
 
   const seriesLibraryItemIds = useMemo(() => series.progress?.libraryItemIds ?? [], [series.progress?.libraryItemIds])
@@ -130,9 +136,47 @@ export default function SeriesClient({ series: seriesProp }: SeriesClientProps) 
     })
   }, [isMarkingSeriesFinished, isSeriesFinished, library.id, series.id, seriesLibraryItemIds, showToast, t])
 
+  /**
+   * Queue the series' books in sequence order and play the first unfinished book. The existing
+   * auto-play toggle carries the listener through the series via the queue (issue #4007).
+   */
+  const playSeries = useCallback(() => {
+    if (isPlayingSeries) return
+
+    startPlaySeriesTransition(async () => {
+      try {
+        // Fetch every book in the series (no limit, no collapseseries: the queue needs the
+        // individual books, not collapsed sub-series cards). List rows are minified, which is
+        // enough to build queue items; the played book is fetched expanded below.
+        const params = new URLSearchParams()
+        params.set('filter', `series.${filterEncode(series.id)}`)
+        const { results } = await fetchLibraryItemsAction(library.id, params.toString())
+
+        // Queue is in series sequence order with finished books removed (unless all are finished).
+        // Always start at the first unfinished book and resume from saved progress.
+        const queueItems = buildSeriesQueueItems(results ?? [], userMediaProgress, series.id)
+        if (queueItems.length === 0) return
+
+        const startItem = queueItems[0]
+        const libraryItem = await getPlayableLibraryItemAction(startItem.libraryItemId)
+        void playItem({
+          libraryItem,
+          episodeId: null,
+          startTime: getQueueItemPlaybackStartTime(startItem, userMediaProgress),
+          queueItems
+        })
+      } catch (error) {
+        console.error('Failed to play series', error)
+        showToast(t('ToastFailedToLoadData'), { type: 'error' })
+      }
+    })
+  }, [isPlayingSeries, library.id, playItem, series.id, showToast, t, userMediaProgress])
+
   const handleToolbarMenuAction = useCallback(
     (action: string) => {
-      if (action === 'openRssFeed') {
+      if (action === 'play-series') {
+        playSeries()
+      } else if (action === 'openRssFeed') {
         openRssModal()
       } else if (action === 'reAddSeriesToContinueListening') {
         reAddSeriesToContinueListening()
@@ -148,13 +192,17 @@ export default function SeriesClient({ series: seriesProp }: SeriesClientProps) 
         openMarkSeriesFinishedConfirm()
       }
     },
-    [openMarkSeriesFinishedConfirm, openRssModal, reAddSeriesToContinueListening, updateSetting]
+    [openMarkSeriesFinishedConfirm, openRssModal, playSeries, reAddSeriesToContinueListening, updateSetting]
   )
 
   useEffect(() => {
     const menuItems: { text: string; action: string }[] = []
 
     if (seriesLibraryItemIds.length > 0) {
+      menuItems.push({
+        text: t('ButtonPlaySeries'),
+        action: 'play-series'
+      })
       menuItems.push({
         text: t(isSeriesFinished ? 'MessageMarkAsNotFinished' : 'MessageMarkAsFinished'),
         action: 'mark-series-finished'

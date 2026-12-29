@@ -8,7 +8,10 @@ export function getBookDuration(media: BookMedia): number {
 
 export function formatBookAuthorNames(media: BookMedia): string {
   if (!isBookMetadata(media.metadata)) return ''
-  return (media.metadata.authors ?? []).map((author) => author.name).join(', ')
+  const authors = media.metadata.authors
+  if (authors && authors.length > 0) return authors.map((author) => author.name).join(', ')
+  // Minified list items omit the authors array and carry the preformatted name instead
+  return media.metadata.authorName ?? ''
 }
 
 function bookHasPlayableAudio(media: BookMedia): boolean {
